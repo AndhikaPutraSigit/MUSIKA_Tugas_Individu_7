@@ -1,11 +1,19 @@
-from flask import Flask, render_template, request, redirect, url_for, abort, flash
+from flask import Flask, render_template, request, redirect, url_for, abort, flash, session
+from werkzeug.security import generate_password_hash, check_password_hash
+from flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity
 from flask_wtf.csrf import CSRFProtect
 from forms import ContactForm, ProductForm
 import re
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
 
 app = Flask(__name__)
-app.config["SECRET_KEY"] = "musika-legacy-demo-secret-change-for-production"
+app.config["SECRET_KEY"] = os.getenv("SECRET_KEY")
 csrf = CSRFProtect(app)
+app.config["JWT_SECRET_KEY"] = os.getenv("JWT_SECRET_KEY")
+jwt = JWTManager(app)
 
 CATEGORIES = [
     {"id": 1, "slug": "electric-guitar", "name": "Electric Guitar", "short": "Guitars with a voice of their own", "image": "https://images.unsplash.com/photo-1550291652-6ea9114a47b1?auto=format&fit=crop&w=1200&q=85"},
@@ -27,6 +35,105 @@ PRODUCTS = [
     {"id": 601, "category": 6, "name": "Boss Katana-50 MkII", "tag": "AMPLIFIER", "price": "Rp 4.100.000", "desc": "A flexible amplifier for shaping tones from clean to powerful.", "image": "https://images.unsplash.com/photo-1589903308904-1010c2294e8?auto=format&fit=crop&w=1000&q=85"},
 ]
 REGISTERED = {"andhika", "admin", "musika"}
+
+def login_required(func):
+    from functools import wraps
+
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        if "username" not in session:
+            flash("Silakan login terlebih dahulu.", "error")
+            return redirect(url_for("login"))
+        return func(*args, **kwargs)
+
+    return wrapper
+
+
+def role_required(role):
+    def decorator(func):
+        from functools import wraps
+
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            if session.get("role") != role:
+                abort(403)
+            return func(*args, **kwargs)
+
+        return wrapper
+    return decorator
+
+USERS = {
+    "admin": {
+        "username": "admin",
+        "password": generate_password_hash("admin123"),
+        "role": "admin"
+    },
+    "customer": {
+        "username": "customer",
+        "password": generate_password_hash("customer123"),
+        "role": "customer"
+    }
+}
+
+@app.route("/login", methods=["GET", "POST"])
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        username = request.form.get("username", "").strip().lower()
+        password = request.form.get("password", "")
+
+        user = USERS.get(username)
+
+        if user and check_password_hash(user["password"], password):
+            session["username"] = user["username"]
+            session["role"] = user["role"]
+            flash("Login berhasil!", "success")
+
+            if user["role"] == "admin":
+                return redirect(url_for("admin_dashboard"))
+            else:
+                return redirect(url_for("member"))
+
+        flash("Username atau password salah.", "error")
+
+    return render_template("login.html")
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    flash("Kamu berhasil logout.", "success")
+    return redirect(url_for("login"))
+
+@app.route("/api/token", methods=["POST"])
+@csrf.exempt
+def api_login():
+    data = request.get_json(silent=True) or {}
+
+    username = data.get("username", "").strip().lower()
+    password = data.get("password", "")
+
+    user = USERS.get(username)
+
+    if not user or not check_password_hash(user["password"], password):
+        return {"message": "Username atau password salah."}, 401
+
+    access_token = create_access_token(identity=username)
+
+    return {
+        "access_token": access_token,
+        "message": "Token berhasil dibuat."
+    }, 200
+
+@app.route("/api/profile", methods=["GET"])
+@jwt_required()
+def api_profile():
+    current_user = get_jwt_identity()
+
+    return {
+        "status": "success",
+        "message": "Akses API berhasil!",
+        "user": current_user
+    }
 
 @app.route("/")
 def home():
@@ -91,6 +198,8 @@ def user_profile(username):
     return render_template("user.html", username=username, registered=username.lower() in REGISTERED)
 
 @app.route("/member", methods=["GET", "POST"])
+@login_required
+@role_required("customer")
 def member():
     if request.method == "POST":
         username = request.form.get("username", "").strip()
@@ -100,6 +209,8 @@ def member():
     return render_template("member.html")
 
 @app.route("/admin")
+@login_required
+@role_required("admin")
 def admin_dashboard():
     return render_template("admin/dashboard.html", products=PRODUCTS, messages=CONTACT_MESSAGES)
 
